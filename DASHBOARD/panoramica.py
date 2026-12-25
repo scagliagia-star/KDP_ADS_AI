@@ -6,11 +6,10 @@ import streamlit as st
 
 import formatting as F
 import ui_labels as U
-from components import cards, growth_ui, overview_ui, sidebar
+from components import cards, export_ui, growth_ui, overview_ui, sidebar
 from data_access import overview as O
-from data_access.repository import RepoError, parse_delivery_detail
+from data_access.view import ALL_ACCOUNTS, account_names, build_view
 from kdp_ads import growth as G
-from kdp_ads.metrics import sym
 
 
 def main():
@@ -43,28 +42,17 @@ def main():
     if run["run_id"] != latest_run["run_id"]:
         st.warning(f"Stai guardando un run storico (#{run['run_id']}); l'ultimo è #{latest_run['run_id']}.")
 
-    try:                                                   # opportunità Search Term: calcolate al volo, SOLA LETTURA
-        opp = ctx.repo.search_term_opportunities(ctx.book, ctx.marketplace)
-    except RepoError:
-        opp = None
     decisions = ctx.decisions
-    names = {d["amazon_account_id"]: d.get("amazon_account_name") for d in decisions if d.get("amazon_account_id") and d.get("amazon_account_name")}
+    names = account_names(decisions)
     present = {d.get("amazon_account_id") for d in decisions}
+    pick = ALL_ACCOUNTS
     if len(present) >= 2 and any(present):                 # piu' account (o account + campagne legacy senza account): filtro esplicito, mai mescolati in silenzio
         st.divider()
-        pick = st.selectbox(U.ACCOUNT_FILTER, ["ALL"] + sorted((a for a in present if a), key=str) + ([None] if None in present else []), key=f"ov_account_{b['book_id']}_{ctx.marketplace}",
-                            format_func=lambda a: U.ACCOUNT_ALL if a == "ALL" else (U.ACCOUNT_UNKNOWN if a is None else f"{names.get(a) or 'Account senza nome'} · {a}"))
-        if pick != "ALL":
-            decisions = [d for d in decisions if d.get("amazon_account_id") == pick]
-            if opp:
-                opp = {**opp, "records": [r for r in opp["records"] if r.get("amazon_account_id") == pick]}
-    warnings = list(ctx.warnings)
-    for w in (opp or {}).get("data_warnings", []):             # righe Search Term impossibili rilevate al volo (se il run non le aveva segnalate)
-        body = w.replace("DATA_WARNING ", "", 1)
-        if not any(body[:60] in (x.get("text") or "") for x in warnings):
-            warnings.append({"origin": "opportunità Search Term", "campaign": None, "text": w, "kind": "DATA_WARNING", "severity": "n/d"})
-    executed = ctx.repo.manual_actions(b["book_id"], ctx.marketplace) if hasattr(ctx.repo, "manual_actions") else []     # registro azioni manuali (sola lettura)
-    ov = O.build_overview(decisions, b, ctx.summary, warnings, opp, parse_delivery_detail, sym(), names, executed)
+        pick = st.selectbox(U.ACCOUNT_FILTER, [ALL_ACCOUNTS] + sorted((a for a in present if a), key=str) + ([None] if None in present else []), key=f"ov_account_{b['book_id']}_{ctx.marketplace}",
+                            format_func=lambda a: U.ACCOUNT_ALL if a == ALL_ACCOUNTS else (U.ACCOUNT_UNKNOWN if a is None else f"{names.get(a) or 'Account senza nome'} · {a}"))
+    view = build_view(ctx.repo, ctx.book, ctx.marketplace, decisions, ctx.warnings, ctx.summary, pick)
+    ov, decisions, opp, warnings, executed = view["ov"], view["decisions"], view["opp"], view["warnings"], view["executed"]
+    export_ui.panel(st, ctx, pick)
     growth = O.filter_growth(G.build_growth(decisions, (opp or {}).get("records", []), b, G.config(ctx.repo.rules()), warnings), b, executed)
 
     st.divider()

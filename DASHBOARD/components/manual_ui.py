@@ -1,5 +1,6 @@
 """REGISTRO AZIONI MANUALI: unica parte della Panoramica che SCRIVE, e solo nella tabella locale `manual_actions` («HO FATTO QUESTA MODIFICA» / «ANNULLA REGISTRAZIONE»).
 Non modifica Amazon Ads. Resta separata da overview_ui.py (che e' pura presentazione) cosi' il resto della Panoramica rimane a sola lettura."""
+import formatting as F
 import ui_labels as U
 
 
@@ -79,9 +80,9 @@ def _other_box(st, other, key):
         line = f"Stai per registrare: **{MA.ACTION_CHOICES[pick]}** su **{subject}** · {when.strftime('%d/%m/%Y')}"
         if pick in MA.BID_FAMILY:
             cur = other.get("current_bid")
-            line += f" · offerta nel report {'n/d' if cur is None else f'${cur:.2f}'} → impostata ${after:.2f}"
+            line += f" · offerta nel report {F.money(cur)} → impostata {F.money(after)}"
             if other.get("suggested_bid") is not None and abs(other["suggested_bid"] - after) > 0.004:
-                line += f" (il suggerimento era ${other['suggested_bid']:.2f}: registro il valore che hai davvero impostato)"
+                line += f" (il suggerimento era {F.money(other['suggested_bid'])}: registro il valore che hai davvero impostato)"
         st.info(line + ". Solo nel database locale: Amazon Ads non viene toccato.")
         if st.button(U.OV_OTHER_CONFIRM, key=f"ma_oc_{key}") is True:
             try:

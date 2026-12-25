@@ -34,6 +34,15 @@ def badges(*pairs) -> str:
     return " ".join(F.badge(text, tone) for text, tone in pairs if text)
 
 
+def _state_badge(d, actionable) -> tuple:
+    state = d.get("operational_state")                       # presente quando la pagina ha confrontato la decisione con il registro azioni manuali
+    if state == "DONE":
+        return U.label_operational_state(state), "blue"
+    if state == "NEW_AFTER":
+        return U.label_operational_state(state), "orange"
+    return ("AZIONABILE ORA" if actionable else "NON AZIONABILE ORA", "green" if actionable else "grey")
+
+
 def decision_badges(d) -> str:
     actionable = bool(d.get("operationally_actionable"))
     auto = d.get("target_type") == "AUTO_TARGETING_GROUP"
@@ -43,7 +52,7 @@ def decision_badges(d) -> str:
                   (f"Stato target: {U.label_status(d.get('target_status'))}", F.status_tone(d.get("target_status"))),
                   (f"{U.label_delivery(d.get('delivery_signal'))} · {U.label_delivery_source(d.get('delivery_source'))}",
                    F.source_tone(d.get("delivery_source"))),
-                  ("AZIONABILE ORA" if actionable else "NON AZIONABILE ORA", "green" if actionable else "grey"))
+                  _state_badge(d, actionable))
 
 
 def metrics_block(st, title, d, prefix, extra=None):
@@ -81,10 +90,10 @@ def decision_card(st, d):
         metrics_block(st, f"{U.label_window(d.get('tactical_window') or 'RECENT_30D').upper()} · {d.get('tactical_period') or F.ND}", d, "tactical")
         if trend_ui.has_trend(d):
             metrics_block(st, f"{U.label_window('RECENT_7D').upper()} · {d.get('trend_period') or F.ND}", d, "trend",
-                          f"Tendenza: {U.label_trend(d.get('trend_state'), d.get('trend_evidence'))}. {d.get('trend_note') or ''}")
+                          f"Tendenza: {U.label_trend(d.get('trend_state'), d.get('trend_evidence'), d)}. {U.trend_wording(d, d.get('trend_note')) or ''}")
 
         st.markdown("**PERCHÉ?**")
-        for part in [p.strip() for p in U.label_reason(d.get("reason")).split(" | ")]:
+        for part in [p.strip() for p in U.label_reason(U.trend_wording(d, d.get("reason"))).split(" | ")]:
             st.markdown(f"- {part}")
         if d.get("flags"):
             st.markdown("Segnalazioni: " + badges(*[(U.label_flag(f), "orange") for f in str(d["flags"]).split(";") if f]),

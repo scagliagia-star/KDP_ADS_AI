@@ -31,9 +31,9 @@ from .analysis import _load
 from .dataquality import impossible_warnings, split_search_terms
 from .crosscampaign import analyze_overlaps_by_period
 from .metrics import Metrics, compute_metrics, normalize_term, product_asin, product_kind, set_currency, sym, target_type, term_matches_target
-from .rules import CONF_ORDER, ctx_from_book, load_rules, priority
+from .rules import CONF_ORDER, ctx_from_book, decide, load_rules, priority
 from . import windows as win
-from .snapshots import days_inclusive, period_id as make_period_id, window_label, window_role
+from .snapshots import days_inclusive, is_medium_context_days, period_id as make_period_id, window_label, window_role
 from . import trend as TR
 from . import escalation as ESC
 
@@ -250,6 +250,7 @@ class Entity:
     neg: list = field(default_factory=list)
     trend_t: list = field(default_factory=list)    # Target di finestre 7D (SHORT_TREND): solo overlay di trend, mai evidenza decisionale
     trend_s: list = field(default_factory=list)    # Search Term 7D con termine == target (fallback del solo overlay)
+    st_totals: dict = field(default_factory=dict)  # {periodo: totale Search Term del target (tutti i termini)}: solo per il confronto di erogazione
 
 
 @dataclass
@@ -302,6 +303,49 @@ def _cross_index(overlaps, ctx):
 def _pick_life(recs):
     """Se esistono piu' snapshot lifetime (date_to diversi) vale il piu' recente; gli altri restano storici."""
     return sorted(recs, key=lambda r: r["date_to"] or "")[-1] if recs else None
+
+
+def _is_90d(rec: dict) -> bool:
+    return rec["report_scope"] == "DATE_RANGE" and is_medium_context_days(days_inclusive(rec["date_from"], rec["date_to"]))      # solo 90D: il 65D legacy resta com'era
+
+
+def _attach_context(ents: dict, rows: list, ctx, camp_agg: dict, book_id: str) -> None:
+    """Contesto 90D di UN target = somma di TUTTE le righe Search Term di quel target dentro UNO stesso snapshot (come il totale del report Targeting); snapshot diversi
+    non si sommano mai. Si aggancia solo a un target che ha gia' una decisione da altre finestre."""
+    groups = {}
+    for r in rows:
+        key = action_key(book_id, r["campaign_id"], r["target"], None, None, r.get("campaign_type"))
+        groups.setdefault((key, win.rec_period(r)), []).append(r)
+    for (key, pid), rs in groups.items():
+        e = ents.get(key)
+        if e is None:
+            continue
+        exact = next((r for r in rs if term_matches_target(r["search_term"], r["target"], r.get("campaign_type"))), None)
+        if exact is not None and len(rs) == 1:
+            e.st_win.append(exact)
+            continue
+        tot = {f: sum(r[f] or 0 for r in rs) for f in ("impressions", "clicks", "spend", "orders", "sales")}
+        m = compute_metrics(tot["impressions"], tot["clicks"], tot["spend"], tot["orders"], tot["sales"], ctx.royalty)
+        camp = camp_agg.get((rs[0]["campaign_id"], "SEARCH_TERM", pid)) or {}
+        d = decide(m, ctx, "SEARCH_TERM", "TARGET", camp["orders"] / camp["clicks"] * 100 if camp.get("clicks") else None)
+        e.st_win.append({**(exact or rs[0]), **tot, "rec_id": None, "search_term": None, "acos": m.acos,
+                         "estimated_direct_ad_profit": m.est_profit, "recommended_action": d.action, "recommended_bid_change_pct": d.bid_change_pct,
+                         "rule_classification": d.rule_classification, "confidence": d.confidence,
+                         # testo, priorita' e segnale descrivono il totale del target, mai la singola riga usata come base
+                         "reason": d.reason, "priority": priority(d.action, m, d.confidence, ctx), "recent_vs_historical_signal": "UNKNOWN"})
+
+
+def _search_term_totals(ents: dict, rows: list, book_id: str, short_max: int) -> None:
+    """Per l'erogazione: totale Search Term di ogni target in ogni snapshot (tutti i termini, mai fra snapshot diversi)."""
+    groups = {}
+    for r in rows:
+        if r["report_scope"] == "DATE_RANGE" and (days_inclusive(r["date_from"], r["date_to"]) or 10 ** 6) <= short_max:
+            continue
+        key = action_key(book_id, r["campaign_id"], r["target"], None, None, r.get("campaign_type"))
+        groups.setdefault((key, win.rec_period(r)), []).append(r)
+    for (key, pid), rs in groups.items():
+        if key in ents:
+            ents[key].st_totals[pid] = {**win.agg_of(rs[0]), **{f: sum(r[f] or 0 for r in rs) for f in ("impressions", "clicks", "spend", "orders", "sales")}}
 
 
 def build_decisions(conn, settings: dict, rules_path, book_id: str, analysis_run_id: int | None = None,
@@ -394,8 +438,15 @@ def build_decisions(conn, settings: dict, rules_path, book_id: str, analysis_run
 
     short_max = ctx.rules["snapshots"].get("short_trend_max_days", 10)
     trend_rows = []                                  # righe 7D: non entrano in nessuna evidenza decisionale (L/30D/contesto/delivery/figli/negative)
+    context_rows, unlinked = [], 0                   # Search Term 90D (contesto): mai una decisione dal solo 90D; aggregate per target dopo il raggruppamento
     for rec in recs:
         ct = rec.get("campaign_type")
+        if rec["report_type"] == "SEARCH_TERM" and _is_90d(rec):
+            if rec["target"]:
+                context_rows.append(rec)
+            else:
+                unlinked += 1
+            continue
         if rec["report_scope"] == "DATE_RANGE" and (days_inclusive(rec["date_from"], rec["date_to"]) or 10 ** 6) <= short_max:
             trend_rows.append(rec)
             continue
@@ -419,6 +470,10 @@ def build_decisions(conn, settings: dict, rules_path, book_id: str, analysis_run
             e7 = dest = None
         if e7 is not None:
             getattr(e7, dest).append(rec)
+    _attach_context(ents, context_rows, ctx, camp_agg, book_id)
+    _search_term_totals(ents, [r for r in recs if r["report_type"] == "SEARCH_TERM" and r["target"]], book_id, short_max)
+    if unlinked:
+        ds.warnings.append(f"DATA_WARNING TARGET_NON_COLLEGATO: {unlinked} righe Search Term 90D senza target identificato: conservate ma non usate nelle decisioni")
     ds.accounting["trend_7d_rows"] = len(trend_rows)
     n_life = sum(len(e.life) for e in ents.values())
     ds.accounting["lifetime_target_rows_used"] = n_life
@@ -533,6 +588,7 @@ def _consolidate(e: Entity, ctx, cfg, cross, bid_of, amz_by_target, matched_amz,
     if tac_pid is None:
         # nessun periodo tattico: il Search Term recente (piu' lungo) e' l'evidenza recente, come nel decision layer V1
         pool = e.st_win or e.tgt_win
+        pool = [r for r in pool if not _is_90d(r)] or pool          # il 90D non sostituisce mai una finestra piu' recente
         ctx_rec = sorted(pool, key=lambda r: ((win.rec_days(r) or 0), r["date_to"] or ""), reverse=True)[0] if pool else None
     else:
         # CONTESTO INTERMEDIO: fra le finestre RECENT_CONTEXT si sceglie con la FRESCHEZZA rispetto al 30D corrente (90D ufficiale se fresco, altrimenti il 65D legacy fresco); mai somme
@@ -543,7 +599,7 @@ def _consolidate(e: Entity, ctx, cfg, cross, bid_of, amz_by_target, matched_amz,
     Rc = make_ev(ctx_rec, ctx, cfg, True) if ctx_rec else None
     if len(e.st_win) > 1 and tac_pid is None:
         ds.warnings.append(f"NOTA {e.key}: {len(e.st_win)} finestre Search Term senza periodo tattico comparabile, uso la piu' lunga come contesto recente")
-    P = Tv or Rc                       # evidenza recente PRIMARIA
+    P = Tv or (None if Rc is None or _is_90d(Rc.rec) else Rc)      # evidenza recente PRIMARIA: il 90D e' solo contesto, non decide mai da solo
     used_ids = {id(x.rec) for x in (L, Tv, Rc) if x}
     others = [r for r in e.tgt_win + e.st_win + e.life if id(r) not in used_ids]
 
@@ -566,8 +622,11 @@ def _consolidate(e: Entity, ctx, cfg, cross, bid_of, amz_by_target, matched_amz,
     rows_by_rt = {"TARGETING": {}, "SEARCH_TERM": {}}
     for r in e.tgt_win:
         rows_by_rt["TARGETING"][win.rec_period(r)] = win.agg_of(r)
-    for r in e.st_win:
-        rows_by_rt["SEARCH_TERM"][win.rec_period(r)] = win.agg_of(r)
+    if any(_is_90d(r) for r in e.st_win):
+        rows_by_rt["SEARCH_TERM"] = dict(e.st_totals)      # il 90D e' il totale del target: si confronta solo con altri totali
+    else:                                                  # senza 90D il confronto resta quello di sempre
+        for r in e.st_win:
+            rows_by_rt["SEARCH_TERM"][win.rec_period(r)] = win.agg_of(r)
     dsig, dratio, dsrc, ddetail, dflags = win.delivery_from_rows(rows_by_rt, cc["snaps"], tpid, dcfg)
     camp_rows = {rt: {pid: camp_agg[(e.campaign_id, rt, pid)] for pid in cc["snaps"][rt] if (e.campaign_id, rt, pid) in camp_agg}
                  for rt in cc["snaps"]}
@@ -608,6 +667,8 @@ def _consolidate(e: Entity, ctx, cfg, cross, bid_of, amz_by_target, matched_amz,
             ev7 = TR.evidence_7d(m7.clicks, m7.spend, R, tr_cfg)
             weak30 = P is not None and TR.weak_30d(P.m.acos, P.m.orders, P.m.clicks, P.step, P.action, ctx.target_acos)
             t_state, t_note = TR.classify_trend(ev7, m7.acos, m7.orders, weak30, ctx.target_acos, life_step >= 100 or p_step >= 100)
+            if t_state == "CONFIRMED_DECLINE" and P and P.m.acos is not None and m7.acos is not None and m7.acos < P.m.acos:      # solo testo: la regola non cambia
+                t_note = "30D e 7D ancora sopra l'obiettivo, ma ACOS 7D migliore del 30D: inefficienza ancora presente, trend in miglioramento"
             trend = {"state": t_state, "evidence": ev7, "m": m7, "period": t7_pid, "note": t_note, "weak30": weak30}
     trend_watch = False
 
@@ -694,7 +755,9 @@ def _consolidate(e: Entity, ctx, cfg, cross, bid_of, amz_by_target, matched_amz,
             # peggioramento confermato da 30D + 7D (evidenza forte): al massimo una riduzione prudente -5% (mai -10/-15 dal solo 7D), che passa dagli stessi controlli (delivery, stato target)
             step, rule, conf = 5, "T1_TREND_CONFIRMED_DECLINE", "MEDIUM"
             flags.append("TREND_CONFIRMED_DECLINE")
-            logic = (f"PEGGIORAMENTO CONFERMATO: 30D sopra l'obiettivo (ACOS {'n/d' if P.m.acos is None else format(P.m.acos, '.1f') + '%'}, {P.m.clicks:g} clic) e 7D con "
+            head = ("INEFFICIENZA ANCORA PRESENTE · TREND IN MIGLIORAMENTO" if P.m.acos is not None and m7.acos is not None and m7.acos < P.m.acos
+                    else "PEGGIORAMENTO CONFERMATO")
+            logic = (f"{head}: 30D sopra l'obiettivo (ACOS {'n/d' if P.m.acos is None else format(P.m.acos, '.1f') + '%'}, {P.m.clicks:g} clic) e 7D con "
                      f"evidenza {trend['evidence']} ancora sfavorevole ({t_txt}): riduzione prudente -5% (il 7D da solo non decide, mai oltre -5%).")
         elif t_state == "WATCH_RECENT" and rule == "C0_NO_DOWN" and resolved is None:
             trend_watch = True
@@ -766,7 +829,7 @@ def _consolidate(e: Entity, ctx, cfg, cross, bid_of, amz_by_target, matched_amz,
             final_action = resolved
         else:
             # nessun bid-down: HOLD > WATCH > NO_ACTION/INSUFFICIENT fra le evidenze utilizzabili (tattica prima)
-            cands = [ev for ev in (Tv, L, Rc) if ev]      # spareggio: tattica > lifetime (campione piu' ampio) > contesto recente
+            cands = [ev for ev in (Tv, L, Rc) if ev and (ev is not Rc or P is not None)]      # spareggio: tattica > lifetime (campione piu' ampio) > contesto recente
             if not cands:
                 cands = [Ev(base_rec, "NO_ACTION", 0, "LOW", compute_metrics(0, 0, 0, 0, 0, R), note="solo termini figli")]
             cands.sort(key=lambda ev: -NON_DOWN_RANK.get(ev.action, 0))

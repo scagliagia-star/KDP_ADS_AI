@@ -19,6 +19,7 @@ Soglie (documentate qui e mostrate nella pagina, sezione "Regole usate"):
               nessun calo (meglio perdere un alert che inventare un trend). Priorita' una sola card: nessuna erogazione > molto bassa > forte calo."""
 import re
 
+from kdp_ads.metrics import sym
 from kdp_ads import manual_actions as MA
 from kdp_ads.opportunities import NEGATIVE, NO_ACTION, PRODUCT_WINNER, PROMOTE, PROMOTED, REVIEW_CONFLICT, rank
 from kdp_ads.snapshots import days_inclusive
@@ -84,7 +85,9 @@ def it_pct(v, digits=1) -> str:
     return "n/d" if v is None else f"{float(v):.{digits}f}".replace(".", ",") + "%"
 
 
-def it_money(v, symbol="$") -> str:
+def it_money(v, symbol=None) -> str:
+    """`symbol` assente = simbolo della valuta del marketplace corrente (set_currency): mai «$» per il mercato UK. Nessuna conversione."""
+    symbol = symbol or sym()
     if v is None:
         return "n/d"
     s = f"{abs(float(v)):,.2f}".replace(",", "§").replace(".", ",").replace("§", ".")
@@ -715,6 +718,20 @@ def decision_manual(d: dict, executed: list, symbol="$") -> dict | None:
     return {**_manual_state(res, symbol), "target": ms}
 
 
+OP_TODO, OP_NEW_AFTER, OP_DONE, OP_NONE = "TODO", "NEW_AFTER", "DONE", "NOT_ACTIONABLE"
+
+
+def operational_state(d: dict, executed: list, symbol="$") -> dict:
+    """UNICA regola di stato operativo di una decisione (Panoramica, «Tutte le decisioni», Excel): la decisione del motore confrontata con il registro azioni manuali.
+    {state: TODO | NEW_AFTER | DONE | NOT_ACTIONABLE, manual: esito del registro | None}. Solo lettura: non cambia ne' la decisione ne' il registro."""
+    if not d.get("operationally_actionable"):
+        return {"state": OP_NONE, "manual": None}
+    done = [a for a in (executed or []) if a.get("status", "EXECUTED") == "EXECUTED"]
+    m = decision_manual(d, done, symbol) if done else None
+    state = OP_DONE if m and m["state"] == MA.DONE else OP_NEW_AFTER if m and m["state"] == MA.NEW_AFTER else OP_TODO
+    return {"state": state, "manual": m}
+
+
 def decision_register(d: dict) -> dict | None:
     """Dati per «HO FATTO QUESTA MODIFICA» su una decisione (solo registrazione locale, mai un'azione su Amazon Ads)."""
     at = MA.DECISION_ACTION.get(d.get("final_action"))
@@ -858,14 +875,15 @@ def build_overview(decisions: list, book: dict, summary: dict, warnings: list, o
     action_cards, done_raw = [], []
     for d in actionable:
         c = decision_card(d, book)
-        m = decision_manual(d, executed, symbol) if executed else None
+        op = operational_state(d, executed, symbol)
+        m = op["manual"]
         c["manual"] = m
         c["register"] = decision_register(d)
         c["other"] = other_identity(d)
-        if m and m["state"] == MA.DONE:
+        if op["state"] == OP_DONE:
             done_raw.append(("DECISION", c, m))
         else:
-            c["new_after"] = bool(m and m["state"] == MA.NEW_AFTER)
+            c["new_after"] = op["state"] == OP_NEW_AFTER
             action_cards.append(c)
     if exact_items is not None:
         for it in exact_items:

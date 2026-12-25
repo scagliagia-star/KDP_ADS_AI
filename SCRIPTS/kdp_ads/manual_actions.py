@@ -24,6 +24,7 @@ STATE_FAMILY = ("PAUSE", "REACTIVATE")
 NEG_FAMILY = ("ADD_NEGATIVE_EXACT", "ADD_NEGATIVE_PHRASE")
 TARGET_ACTIONS = BID_FAMILY + STATE_FAMILY                   # soggetto = target; le altre hanno come soggetto il termine di ricerca
 TODO, DONE, NEW_AFTER = "TODO", "DONE", "NEW_AFTER"
+NEG_PHRASE_MAX_WORDS = 4                                      # limite Amazon Ads per una keyword negativa a frase
 BID_TOL = 0.005                                               # due offerte a 2 decimali sono la stessa offerta
 
 # azione del decision layer -> tipo di azione manuale
@@ -83,6 +84,12 @@ def _now() -> str:
 
 def acct_key(account_id) -> str:
     return str(account_id or "").strip()
+
+
+def long_phrase_negatives(actions: list) -> list:
+    """Negative a frase EXECUTED oltre il limite di parole di Amazon (forse rifiutate). Solo segnalazione: il registro non viene mai corretto."""
+    return [a for a in actions if a.get("status", "EXECUTED") == "EXECUTED" and a.get("action_type") == "ADD_NEGATIVE_PHRASE"
+            and len(str(a.get("search_term") or "").split()) > NEG_PHRASE_MAX_WORDS]
 
 
 def subject_key(action_type: str, target=None, term=None) -> str:

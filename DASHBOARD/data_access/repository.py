@@ -13,7 +13,7 @@ from kdp_ads.decision import map_target_status
 from kdp_ads.metrics import compute_metrics
 from kdp_ads.opportunities import compute_opportunities, load_inputs, make_ctx
 from kdp_ads.rules import load_rules
-from kdp_ads.snapshots import days_inclusive, window_label
+from kdp_ads.snapshots import days_inclusive, window_label, window_role
 
 
 class RepoError(Exception):
@@ -283,6 +283,38 @@ class Repo:
             return self._query(sql + " ORDER BY executed_at, action_id", args)
         except RepoError:
             return []
+
+    # ------------------------------------------------------------ esportazione (sola lettura)
+    def decision_by_id(self, decision_id) -> dict | None:
+        if not decision_id or "decisions" not in self._tables():
+            return None
+        rows = self._query("SELECT * FROM decisions WHERE decision_id=? ORDER BY pk DESC LIMIT 1", (decision_id,))
+        return rows[0] if rows else None
+
+    def snapshot_coverage(self, book_id, marketplace=None) -> list:
+        """Snapshot importati per campagna: finestra, date, righe, righe senza target, ultimo import. `kind`: SHORT / TACTICAL / CONTEXT / LIFETIME."""
+        tables, out = self._tables(), []
+        cfg = self.rules().get("snapshots") or {}
+        kinds = {"SHORT_TREND": "SHORT", "TACTICAL": "TACTICAL", "RECENT_CONTEXT": "CONTEXT", "LIFETIME": "LIFETIME"}
+        for table, rtype in (("target_rows", "TARGETING"), ("search_term_rows", "SEARCH_TERM")):
+            if table not in tables:
+                continue
+            mp = " AND UPPER(marketplace)=?" if marketplace else ""
+            args = (book_id, str(marketplace).upper()) if marketplace else (book_id,)
+            for r in self._query(f"SELECT campaign_id, report_scope, date_from, date_to, COUNT(*) AS n, SUM(COALESCE(target,'')='') AS no_target, "
+                                 f"MAX(import_timestamp) AS imported_at FROM {table} WHERE book_id=?{mp} GROUP BY campaign_id, report_scope, date_from, date_to", args):
+                role = window_role(r["report_scope"], r["date_from"], r["date_to"], cfg)
+                out.append({"campaign_id": r["campaign_id"], "report_type": rtype, "window": window_label(r["report_scope"], r["date_from"], r["date_to"]),
+                            "kind": kinds.get(role, role), "date_from": r["date_from"], "date_to": r["date_to"], "rows": r["n"], "no_target": r["no_target"] or 0,
+                            "imported_at": r["imported_at"]})
+        return out
+
+    def association_problems(self) -> list:
+        """Campagne dei report globali non associate o con conflitto di marketplace."""
+        if "campaign_book_mapping" not in self._tables():
+            return []
+        extra = " OR COALESCE(marketplace_conflict,'')<>''" if "marketplace_conflict" in self.columns("campaign_book_mapping") else ""
+        return self._query(f"SELECT * FROM campaign_book_mapping WHERE status='UNASSIGNED'{extra} ORDER BY account_id, amazon_campaign_id")
 
     # ------------------------------------------------------------ ricerca competitor (Helium 10, fonte ESTERNA; sola lettura)
     def competitor_research(self, book, marketplace, opportunity_records=None) -> dict:

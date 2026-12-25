@@ -79,7 +79,7 @@ def why(st, d, book):
     """Expander PERCHÉ?: motivazione completa in italiano + periodi + erogazione + tra campagne + Search Term figli, poi DETTAGLIO TECNICO."""
     with st.expander(U.OV_WHY):
         st.markdown("**Motivazione completa**")
-        for part in [p.strip() for p in _clean(d.get("reason")).split(" | ") if p.strip()]:
+        for part in [p.strip() for p in _clean(U.trend_wording(d, d.get("reason"))).split(" | ") if p.strip()]:
             st.markdown(f"- {part}")
         st.markdown(f"**Storico completo** · profitto stimato {F.money(d.get('lifetime_estimated_profit'))} (stima)")
         _metrics(st, U.label_window("LIFETIME"), d, "lifetime")
@@ -99,7 +99,7 @@ def why(st, d, book):
                  f"segnale erogazione: {d.get('delivery_signal') or F.ND} ({d.get('delivery_source') or F.ND})",
                  f"stato target: {d.get('target_status') or F.ND}", f"tipo target: {d.get('target_type') or F.ND}", f"target: {d.get('target')}",
                  f"id decisione: {d.get('decision_id') or F.ND}", f"affidabilità: {d.get('confidence') or F.ND}", f"priorità: {d.get('priority') or F.ND}",
-                 f"motivo (con i codici del motore): {U.label_reason(d.get('reason'))}"]
+                 f"motivo (con i codici del motore): {U.label_reason(U.trend_wording(d, d.get('reason')))}"]
         st.code("\n".join(lines), language=None)
 
 

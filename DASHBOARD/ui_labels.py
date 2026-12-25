@@ -87,6 +87,13 @@ OV_OTHERS = "ALTRE DECISIONI · HOLD / WATCH"
 OV_WHY = "PERCHÉ?"
 OV_TECH = "DETTAGLIO TECNICO"
 OV_SEE_ALL_OPP = "Mostra tutte in Opportunità Search Term"
+EXPORT_BUTTON = "SCARICA ANALISI COMPLETA — EXCEL"
+EXPORT_SCOPE = "Libri da esportare"
+EXPORT_SCOPES = {"BOOK": "Libro corrente", "ALL": "Tutti i libri"}
+EXPORT_MODE = "Contenuto"
+EXPORT_MODES = {"FULL": "Analisi completa", "TODO": "Solo azioni da fare"}
+EXPORT_NOTE = ("File Excel con quattro fogli. «Libro corrente» usa marketplace, run decisionale e account scelti qui; «Tutti i libri» usa l'ultimo run di ogni libro e marketplace. "
+               "Sola lettura: non ricalcola e non modifica nulla.")
 OV_KPI = {"actions": "DA VALUTARE ORA", "exact": "OPPORTUNITÀ EXACT", "negatives": "CANDIDATI NEGATIVI", "paused": "TARGET IN PAUSA",
           "warnings": "AVVISI", "delivery": "EROGAZIONE DA VERIFICARE", "conflicts": "CONFLITTI DA VERIFICARE"}
 ACTION_CENTER_TITLE = "CENTRO AZIONI"
@@ -153,7 +160,7 @@ AUTO_GROUPS_NOTE = ("Corrispondenza generica, Corrispondenza stretta, Sostituti 
                     "non parole chiave manuali: i termini di ricerca che generano restano termini reali.")
 PRIORITY_LABELS = {"P1":"P1 · evidenza forte", "P2": "P2 · attenzione", "P3": "P3 · da monitorare", "P4": "P4 · bassa priorità"}
 AGREEMENT_LABELS = {"AGREE": "Concorda", "DISAGREE": "Non concorda", "PARTIAL": "Concorda in parte", "NOT_COMPARABLE": "Non confrontabile"}
-WARNING_KIND_LABELS = {"DATA_WARNING": "AVVISO SUI DATI", "NOTA": "NOTA", "ALTRO": "ALTRO"}
+WARNING_KIND_LABELS = {"DATA_WARNING": "AVVISO SUI DATI", "NEGATIVE_PHRASE_LIMIT": "NEGATIVA A FRASE OLTRE IL LIMITE", "NOTA": "NOTA", "ALTRO": "ALTRO"}
 REPORT_TYPE_LABELS = {"TARGETING": "Report Target", "SEARCH_TERM": "Report Termini di ricerca"}
 # ------------------------------------------------------------------ Opportunita' Search Term (layer separato dalle decisioni sulle offerte)
 OPP_LABELS = {
@@ -302,8 +309,27 @@ TREND_TONES = {"STABLE": "green", "CONFIRMED_DECLINE": "red", "RECENT_RECOVERY":
 TREND_EVIDENCE = {"STRONG": "forte", "MEDIUM": "media", "LOW": "bassa", "NO_TRAFFIC": "nessun traffico"}
 
 
-def label_trend(state, evidence=None):
-    """WATCH_RECENT con evidenza forte = 7D sfavorevole ma 30D sano (non e' un dato limitato)."""
+TREND_STILL_WEAK_IMPROVING = "INEFFICIENZA ANCORA PRESENTE · TREND IN MIGLIORAMENTO"
+
+
+def trend_improving(d: dict) -> bool:
+    """CONFIRMED_DECLINE ma con ACOS 7D piu' basso del 30D: il 7D e' ancora sopra l'obiettivo, pero' l'ACOS non sta salendo. Solo presentazione."""
+    a7, a30 = d.get("trend_acos"), d.get("tactical_acos")
+    return d.get("trend_state") == "CONFIRMED_DECLINE" and a7 is not None and a30 is not None and a7 < a30
+
+
+def trend_wording(d: dict, text):
+    """Testi salvati dal motore («peggioramento confermato») resi coerenti con l'etichetta quando l'ACOS 7D e' migliore del 30D."""
+    if not text or not trend_improving(d):
+        return text
+    return (text.replace("PEGGIORAMENTO CONFERMATO", TREND_STILL_WEAK_IMPROVING)
+                .replace("peggioramento confermato", "inefficienza ancora presente, con ACOS 7D migliore del 30D"))
+
+
+def label_trend(state, evidence=None, d: dict | None = None):
+    """WATCH_RECENT con evidenza forte = 7D sfavorevole ma 30D sano (non e' un dato limitato). Con `d` (la decisione) distingue il trend in miglioramento."""
+    if d is not None and state == "CONFIRMED_DECLINE" and trend_improving(d):
+        return TREND_STILL_WEAK_IMPROVING
     if state == "WATCH_RECENT" and evidence == "STRONG":
         return "MONITORA — 7D SFAVOREVOLE, 30D SANO"
     return TREND_LABELS.get(state, state or ND)
@@ -318,7 +344,7 @@ FLAG_LABELS = {
     "TACTICAL_RECOVERED": "Periodo recente in recupero",
     "REVIEW_DELIVERY": "Verifica erogazione",
     "RECENT_DETERIORATION": "Peggioramento recente",
-    "TREND_CONFIRMED_DECLINE": "Peggioramento confermato (30D + 7D)",
+    "TREND_CONFIRMED_DECLINE": "Inefficienza confermata (30D + 7D)",
     "RECENT_RECOVERY_7D": "Recupero recente (7D): bid-down sospeso",
     "TREND_WATCH_RECENT": "Dati 7D da monitorare",
     "MILD_DETERIORATION_MONITOR": "Peggioramento lieve: da monitorare",
@@ -340,7 +366,7 @@ FLAG_LABELS = {
 COLUMN_LABELS = {
     "priority": "Priorità", "campaign_id": "Campagna", "campaign": "Campagna", "target": "Target", "target_status": "Stato target",
     "final_action": "Azione finale", "underlying_candidate_action": "Azione potenziale",
-    "operationally_actionable": "Azionabile ora", "current_bid": "Offerta attuale", "bid_change_pct": "Variazione offerta",
+    "operationally_actionable": "Azionabile ora", "operational_state": "Stato operativo", "current_bid": "Offerta attuale", "bid_change_pct": "Variazione offerta",
     "confidence": "Affidabilità", "delivery_signal": "Erogazione", "delivery_source": "Origine del segnale",
     "lifetime_acos": "ACOS storico completo", "recent_acos": "ACOS recente", "lifetime_clicks": "Clic storico completo",
     "reason": "Perché", "flags": "Segnalazioni", "target_type": "Tipo di target",
@@ -429,6 +455,13 @@ def label_priority(v):
 
 def label_agreement(v):
     return _get(AGREEMENT_LABELS, v)
+
+
+OPERATIONAL_STATE_LABELS = {"TODO": "DA FARE", "NEW_AFTER": "NUOVA AZIONE DOPO MODIFICA PRECEDENTE", "DONE": "GIÀ ESEGUITA", "NOT_ACTIONABLE": "NON AZIONABILE ORA"}
+
+
+def label_operational_state(v):
+    return _get(OPERATIONAL_STATE_LABELS, v)
 
 
 def label_warning_kind(v):
@@ -590,6 +623,8 @@ def display_value(column, v):
         return label_delivery(v)
     if column == "delivery_source":
         return label_delivery_source(v)
+    if column == "operational_state":
+        return label_operational_state(v)
     if column == "operationally_actionable":
         return label_yesno(v)
     if column == "flags":

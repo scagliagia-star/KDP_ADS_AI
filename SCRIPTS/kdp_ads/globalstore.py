@@ -32,6 +32,7 @@ import unicodedata
 from datetime import date, datetime, timedelta
 
 from . import globalreport as G
+from . import targetlink
 
 STATUSES = ("UNASSIGNED", "ASSIGNED", "IGNORED")
 SLOTS = {"TARGETING_7D": ("TARGETING", "RECENT_7D"), "TARGETING_30D": ("TARGETING", "RECENT_30D"), "TARGETING_LIFETIME": ("TARGETING", "LIFETIME"),
@@ -627,7 +628,8 @@ def materialize(conn, settings, amazon_campaign_id: str | None = None, now: str 
     from . import importer
     now = now or now_iso()
     ensure_schema(conn)
-    out = {"imports": 0, "rows": 0, "books": set(), "conflicts": [], "skipped_empty": 0}
+    out = {"imports": 0, "rows": 0, "books": set(), "conflicts": [], "skipped_empty": 0, "unlinked": 0}
+    targets = targetlink.TargetIndex(conn)           # Search Term senza colonna «Targeting» (90D): target ricavato dall'ID target
     where, params = "m.status='ASSIGNED' AND COALESCE(m.marketplace_conflict,'')=''", []
     if amazon_campaign_id:
         where += " AND m.amazon_campaign_id=?"
@@ -691,8 +693,12 @@ def materialize(conn, settings, amazon_campaign_id: str | None = None, now: str 
                                                                  "amazon_target_id", "row_date_from", "row_date_to", "amazon_account_id"]
                     sql = f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
                     for r in usable:
+                        targeting = r["targeting"]
+                        if is_st and not targeting:
+                            state, targeting = targets.resolve(ak, m["marketplace"], cid, r["ad_group_id"], r["target_id"], targetlink.match_label(r["match_type_raw"]))
+                            out["unlinked"] += state != targetlink.RESOLVED
                         vals = [iid, m["book_id"], m["campaign_id"], meta["campaign_name"], meta["campaign_type"], m["marketplace"], view["currency"], g["report_type"],
-                                "LIFETIME" if g["window_label"] == "LIFETIME" else "DATE_RANGE", None if g["window_label"] == "LIFETIME" else g["date_from"], g["date_to"], now, g["file_name"], g["period_id"], snap, r["campaign_name"], r["ad_group_name"], r["targeting"],
+                                "LIFETIME" if g["window_label"] == "LIFETIME" else "DATE_RANGE", None if g["window_label"] == "LIFETIME" else g["date_from"], g["date_to"], now, g["file_name"], g["period_id"], snap, r["campaign_name"], r["ad_group_name"], targeting,
                                 G.MATCH_IT.get((r["match_type_raw"] or "").upper(), r["match_type_raw"]), None, None if is_st else r["bid"]]
                         if is_st:
                             vals.append(r["search_term"])
@@ -706,6 +712,9 @@ def materialize(conn, settings, amazon_campaign_id: str | None = None, now: str 
                 out["skipped_empty"] += conn.execute("SELECT COUNT(*) FROM global_report_rows WHERE gimport_id=? AND amazon_campaign_id=? AND COALESCE(account_id,'')=? AND materialized=2",
                                                      (g["gimport_id"], cid, ak)).fetchone()[0]
             out["books"].add(key)
+    if out["unlinked"]:
+        out["conflicts"].append(f"TARGET NON COLLEGATO: {out['unlinked']} righe Search Term senza un target identificabile dall'ID target "
+                                "(conservate, non attribuite a nessun target)")
     return out
 
 

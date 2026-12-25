@@ -9,9 +9,11 @@ import streamlit as st  # noqa: E402
 import ui_labels as U  # noqa: E402
 from components import cards, sidebar  # noqa: E402
 from data_access.repository import filter_decisions  # noqa: E402
+from data_access.view import with_operational_state  # noqa: E402
+from kdp_ads.metrics import sym  # noqa: E402
 
 COLUMNS = ["priority", "campaign_id", "target", "target_type", "target_status", "final_action", "underlying_candidate_action",
-           "operationally_actionable", "current_bid", "bid_change_pct", "confidence", "delivery_signal", "delivery_source",
+           "operational_state", "operationally_actionable", "current_bid", "bid_change_pct", "confidence", "delivery_signal", "delivery_source",
            "lifetime_acos", "recent_acos", "reason"]
 
 
@@ -25,7 +27,8 @@ def fmt(col):
 
 
 ctx = cards.page_setup(st, "Tutte le decisioni", lambda: sidebar.select_context(st))
-D = ctx.decisions
+# stessa regola di stato operativo della Panoramica: una modifica gia' registrata non torna «azionabile» (sola lettura)
+D = with_operational_state(ctx.decisions, ctx.repo.manual_actions(ctx.book["book_id"], ctx.marketplace), sym())
 f = st.columns(4)
 campaign = f[0].selectbox("Campagna", opts(D, "campaign_id"), format_func=fmt("campaign_id"))
 priority = f[1].selectbox("Priorità", opts(D, "priority"), format_func=fmt("priority"))

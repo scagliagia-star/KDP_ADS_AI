@@ -194,6 +194,20 @@ class PauseNegativeExactTests(unittest.TestCase):
         self.assertEqual(MA.classify(ex, action_type="ADD_NEGATIVE_EXACT", search_term="free coin", **kw)["state"], "DONE")
         self.assertEqual(MA.classify(ex, action_type="ADD_NEGATIVE_PHRASE", search_term="coin clip art", **kw)["state"], "TODO")
 
+    def test_executed_negative_stays_out_of_todo_even_when_the_engine_still_marks_it_actionable(self):
+        term = "engraving pen for metal, wood, glass and plastic"
+        MA.record(self.c, **rec(action_type="ADD_NEGATIVE_PHRASE", target=None, search_term=term, value_before=None, value_after=None))
+        ov = overview([dec(final="NEGATIVE_CANDIDATE", pct=None, search_term=term)], MA.list_actions(self.c))
+        self.assertEqual(ov["actions"], [])
+        self.assertEqual([x["source"] for x in ov["done"]], ["DECISION"])
+
+    def test_phrase_negatives_over_four_words_are_flagged_without_touching_the_registry(self):
+        for kind, term in (("ADD_NEGATIVE_PHRASE", "one two three four five"), ("ADD_NEGATIVE_PHRASE", "one two three four"), ("ADD_NEGATIVE_EXACT", "a b c d e f")):
+            MA.record(self.c, **rec(action_type=kind, target=None, search_term=term, value_before=None, value_after=None))
+        before = MA.list_actions(self.c)
+        self.assertEqual([a["search_term"] for a in MA.long_phrase_negatives(before)], ["one two three four five"])
+        self.assertEqual(MA.list_actions(self.c), before)
+
     def test_exact_promotion_already_executed_is_promoted_not_proposed(self):
         MA.record(self.c, **rec(action_type="PROMOTE_TO_EXACT", target=None, search_term="rare coin values", value_before=None, value_after=None))
         opp = {"records": [opp_record("rare coin values", "PROMOTE_TO_EXACT"), opp_record("old coin book", "PROMOTE_TO_EXACT")], "new_exact_campaign": None}

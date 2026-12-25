@@ -12,7 +12,7 @@ def badge(d) -> str:
     state = d.get("trend_state")
     if not state:
         return ""
-    return F.badge(U.label_trend(state, d.get("trend_evidence")), U.TREND_TONES.get(state, "grey"))
+    return F.badge(U.label_trend(state, d.get("trend_evidence"), d), U.TREND_TONES.get(state, "grey"))
 
 
 def line(st, d):
@@ -30,4 +30,4 @@ def line(st, d):
     c[3].metric("Campione 7 giorni", sample)
     st.markdown(f"Tendenza: {badge(d)}", unsafe_allow_html=True)
     if d.get("trend_note"):
-        st.caption(f"{d['trend_note']} (evidenza 7D: {U.TREND_EVIDENCE.get(d.get('trend_evidence'), F.ND)}). Il 30D resta la finestra decisionale: il 7D è solo un segnale di tendenza.")
+        st.caption(f"{U.trend_wording(d, d['trend_note'])} (evidenza 7D: {U.TREND_EVIDENCE.get(d.get('trend_evidence'), F.ND)}). Il 30D resta la finestra decisionale: il 7D è solo un segnale di tendenza.")
